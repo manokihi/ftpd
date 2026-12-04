@@ -1,4 +1,5 @@
 CC ?= gcc
+CPPFLAGS ?= -D_POSIX_C_SOURCE=200809L
 CFLAGS ?= -Wall -Wextra -Werror -std=c11 -pedantic
 LDFLAGS ?= -pthread
 
@@ -17,7 +18,7 @@ $(TARGET): $(OBJS)
 	$(CC) $(CFLAGS) $(OBJS) -o $@ $(LDFLAGS)
 
 %.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 run: $(TARGET)
 	mkdir -p $(DEFAULT_HOME)

@@ -1,8 +1,3 @@
-//
-// Created by Kamil Synek on 12/3/26.
-//
-
-#define _POSIX_C_SOURCE 200809L
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -71,6 +66,54 @@ static void trim_crlf(char *line) {
     }
 }
 
+static int parse_port_arg(const char *str, int *out_port) {
+    if (!str || *str == '\0') {
+        return -1;
+    }
+
+    errno = 0;
+    char *endptr = NULL;
+    long val = strtol(str, &endptr, 10);
+    if (errno != 0 || endptr == str || *endptr != '\0') {
+        return -1;
+    }
+    if (val <= 0 || val > 65535L) {
+        return -1;
+    }
+
+    *out_port = (int)val;
+    return 0;
+}
+
+static int parse_u8_field(const char **cursor, int expect_comma, unsigned int *out) {
+    const char *p = *cursor;
+    if (!p || *p == '\0' || !isdigit((unsigned char)*p)) {
+        return -1;
+    }
+
+    errno = 0;
+    char *endptr = NULL;
+    unsigned long val = strtoul(p, &endptr, 10);
+    if (errno != 0 || endptr == p || val > 255ul) {
+        return -1;
+    }
+
+    if (expect_comma) {
+        if (*endptr != ',') {
+            return -1;
+        }
+        *cursor = endptr + 1;
+    } else {
+        if (*endptr != '\0') {
+            return -1;
+        }
+        *cursor = endptr;
+    }
+
+    *out = (unsigned int)val;
+    return 0;
+}
+
 /* Maps "", ".", "/", or "/subdir/file" onto sess->root_dir safely. */
 static int resolve_ftp_path(const client_session_t *sess, const char *rel_arg,
                             char *out_path, size_t out_size) {
@@ -129,19 +172,24 @@ static int open_data_connection(client_session_t *sess) {
         return -1;
     }
 
-    /* Active PORT is typically single-use per transfer */
     sess->has_port = 0;
     return data_fd;
 }
 
 static int handle_port_cmd(client_session_t *sess, const char *arg) {
-    unsigned int a1, a2, a3, a4, p1, p2;
-    char extra;
-    if (!arg || sscanf(arg, "%u,%u,%u,%u,%u,%u%c", &a1, &a2, &a3, &a4, &p1, &p2, &extra) != 6) {
+    if (!arg) {
         return send_reply(sess->ctrl_fd, "501 Syntax error in parameters or arguments.\r\n");
     }
-    if (a1 > 255 || a2 > 255 || a3 > 255 || a4 > 255 || p1 > 255 || p2 > 255) {
-        return send_reply(sess->ctrl_fd, "501 Invalid PORT octet.\r\n");
+
+    const char *cursor = arg;
+    unsigned int a1 = 0, a2 = 0, a3 = 0, a4 = 0, p1 = 0, p2 = 0;
+    if (parse_u8_field(&cursor, 1, &a1) < 0 ||
+        parse_u8_field(&cursor, 1, &a2) < 0 ||
+        parse_u8_field(&cursor, 1, &a3) < 0 ||
+        parse_u8_field(&cursor, 1, &a4) < 0 ||
+        parse_u8_field(&cursor, 1, &p1) < 0 ||
+        parse_u8_field(&cursor, 0, &p2) < 0) {
+        return send_reply(sess->ctrl_fd, "501 Syntax error in parameters or arguments.\r\n");
     }
 
     uint16_t port = (uint16_t)(p1 * 256u + p2);
@@ -331,7 +379,7 @@ static int handle_list_cmd(client_session_t *sess, const char *arg) {
     return send_reply(sess->ctrl_fd, "226 Directory send OK.\r\n");
 }
 
-static int handle_mkd_cmd(client_session_t *sess, const char *arg) {
+static int handle_mkd_cmd(const client_session_t *sess, const char *arg) {
     if (!arg || *arg == '\0') {
         return send_reply(sess->ctrl_fd, "501 Missing directory name.\r\n");
     }
@@ -401,7 +449,6 @@ static void *client_thread(void *arg) {
                 } else if (strcmp(buf, "MKD") == 0) {
                     handle_mkd_cmd(sess, cmd_arg);
                 } else if (strcmp(buf, "TYPE") == 0) {
-                    /* Acknowledge TYPE I / A so standard ftp clients stay happy */
                     send_reply(sess->ctrl_fd, "200 Type set.\r\n");
                 } else if (strcmp(buf, "QUIT") == 0) {
                     send_reply(sess->ctrl_fd, "221 Goodbye.\r\n");
@@ -457,12 +504,9 @@ static int prepare_home_dir(const char *arg_dir, char *out_dir, size_t out_size)
 
 int main(int argc, char **argv) {
     int port = DEFAULT_CTRL_PORT;
-    if (argc >= 2) {
-        port = atoi(argv[1]);
-        if (port <= 0 || port > 65535) {
-            fprintf(stderr, "Usage: %s [port] [home_dir]\n", argv[0]);
-            return 1;
-        }
+    if (argc >= 2 && parse_port_arg(argv[1], &port) < 0) {
+        fprintf(stderr, "Usage: %s [port] [home_dir]\n", argv[0]);
+        return 1;
     }
 
     char home_dir[PATH_MAX];
