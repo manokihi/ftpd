@@ -41,6 +41,35 @@ static int send_all(int fd, const void *buf, size_t len) {
     return 0;
 }
 
+static int send_list_line_bytes(int data_fd, const char *src, size_t len) {
+    char out[XFER_BUF_SIZE * 2];
+    size_t out_len = 0;
+
+    for (size_t i = 0; i < len; i++) {
+        char c = src[i];
+        if (c == '\n') {
+            if (out_len == 0 || out[out_len - 1] != '\r') {
+                out[out_len++] = '\r';
+            }
+            out[out_len++] = '\n';
+        } else {
+            out[out_len++] = c;
+        }
+
+        if (out_len >= sizeof(out) - 2) {
+            if (send_all(data_fd, out, out_len) < 0) {
+                return -1;
+            }
+            out_len = 0;
+        }
+    }
+
+    if (out_len > 0 && send_all(data_fd, out, out_len) < 0) {
+        return -1;
+    }
+    return 0;
+}
+
 static int send_reply(int ctrl_fd, const char *msg) {
     return send_all(ctrl_fd, msg, strlen(msg));
 }
@@ -359,7 +388,7 @@ static int handle_list_cmd(client_session_t *sess, const char *arg) {
             break;
         }
         if (n == 0) break;
-        if (send_all(data_fd, lbuf, (size_t)n) < 0) {
+        if (send_list_line_bytes(data_fd, lbuf, (size_t)n) < 0) {
             io_err = 1;
             break;
         }
